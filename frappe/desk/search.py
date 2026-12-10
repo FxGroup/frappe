@@ -16,7 +16,7 @@ from frappe import _, is_whitelisted, validate_and_sanitize_search_inputs
 from frappe.database.schema import SPECIAL_CHAR_PATTERN
 from frappe.model.db_query import get_order_by
 from frappe.permissions import has_permission
-from frappe.utils import cint, cstr, unique
+from frappe.utils import cint, cstr, escape_html, unique
 from frappe.utils.data import make_filter_tuple
 
 
@@ -285,30 +285,40 @@ def build_for_autosuggest(res: list[tuple], doctype: str) -> list[LinkSearchResu
 	return results
 
 def build_batch_content(filters, txt, res, reference_doctype):
-	if filters:
-		filters = json.loads(filters)
+	frappe.has_permission(
+		"Batch", ptype="select" if frappe.only_has_select_perm("Batch") else "read", throw=True
+	)
 
-	item_filter = ""
+	filters = frappe.parse_json(filters) if filters else {}
+	if not isinstance(filters, dict):
+		filters = {}
 
-	if filters:
-		if "item_code" in filters:
-			item_filter += f'batch.item = "{filters["item_code"]}" AND '
-		elif "item" in filters:
-			item_filter += f'batch.item = "{filters["item"]}" AND '
+	conditions = []
+	values = {"txt": f"%{txt}%"}
 
-		if "expiry_date" in filters:
-			item_filter += f"batch.expiry_date = '{filters['expiry_date']}' AND "
+	if "item_code" in filters:
+		conditions.append("batch.item = %(item)s")
+		values["item"] = filters.get("item_code")
+	elif "item" in filters:
+		conditions.append("batch.item = %(item)s")
+		values["item"] = filters.get("item")
 
-		if "batch_qty" in filters:
-			qty = filters['batch_qty']
-			item_filter += "batch_qty = 0 AND " if not qty else "batch_qty > 0 AND "
+	if "expiry_date" in filters:
+		conditions.append("batch.expiry_date = %(expiry_date)s")
+		values["expiry_date"] = filters.get("expiry_date")
 
-	if reference_doctype and reference_doctype == 'Sales Invoice Item':
-		item_filter += "batch.expiry_date >= CURDATE() AND batch.batch_qty <> 0 AND"
+	if "batch_qty" in filters:
+		conditions.append("batch.batch_qty > 0" if filters.get("batch_qty") else "batch.batch_qty = 0")
+
+	if reference_doctype == "Sales Invoice Item":
+		conditions.append("batch.expiry_date >= CURDATE() AND batch.batch_qty <> 0")
+
+	item_filter = "".join(f"{condition} AND " for condition in conditions)
 
 	res = frappe.db.sql(f"""
-	SELECT 
-		batch.name as "name", batch.expiry_date, batch.batch_qty, item.shortdated_timeframe_in_months
+	SELECT
+		batch.name as "name", batch.item, batch.item_name, batch.expiry_date, batch.batch_qty,
+		item.shortdated_timeframe_in_months
 	FROM
 		`tabBatch` batch
 	JOIN
@@ -316,19 +326,21 @@ def build_batch_content(filters, txt, res, reference_doctype):
 	ON
 		batch.item = item.name
 	WHERE
-		1=1 AND
 		{item_filter}
-		(batch.name LIKE "%{txt}%" or batch.item LIKE "%{txt}%" or batch.item_name LIKE "%{txt}%") AND 
+		(batch.name LIKE %(txt)s or batch.item LIKE %(txt)s or batch.item_name LIKE %(txt)s) AND
 		batch.disabled = 0
-	ORDER BY 
-		batch.expiry_date, batch_qty
-	""", as_dict=True)
+	ORDER BY
+		batch.expiry_date, batch.batch_qty
+	""", values=values, as_dict=True)
 
 	results = []
 
 	for r in res:
-		
-		des = ""
+		item_label = escape_html(r["item"])
+		if r["item_name"] and r["item_name"] != r["item"]:
+			item_label += f" ({escape_html(r['item_name'])})"
+
+		des = f"Item: <b>{item_label}</b>, "
 		if int(r["batch_qty"]) > 0:
 			des += f"Stock: <b style='color:#33cc33;'> {r['batch_qty']} </b>"
 		else:
