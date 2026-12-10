@@ -16,8 +16,7 @@ from frappe import _, is_whitelisted, validate_and_sanitize_search_inputs
 from frappe.database.schema import SPECIAL_CHAR_PATTERN
 from frappe.model.db_query import get_order_by
 from frappe.permissions import has_permission
-from frappe.query_builder.functions import CurDate
-from frappe.utils import cint, cstr, escape_html, unique
+from frappe.utils import cint, cstr, escape_html, nowdate, unique
 from frappe.utils.data import make_filter_tuple
 
 
@@ -48,25 +47,65 @@ def search_link(
 	ignore_user_permissions: bool = False,
 	order_by: str | None = None,
 ) -> list[LinkSearchResults]:
-	if doctype == "Batch" and not order_by:
-		order_by = "expiry_date desc"
-
-	results = search_widget(
-		doctype,
-		txt.strip(),
-		query,
-		searchfield=searchfield,
-		page_length=page_length,
-		filters=filters,
-		reference_doctype=reference_doctype,
-		ignore_user_permissions=ignore_user_permissions,
-		order_by=order_by,
-	)
+	if doctype == "Batch" and not query and not order_by:
+		results = search_usable_batches(
+			txt.strip(),
+			filters,
+			cint(page_length),
+			searchfield,
+			reference_doctype,
+			ignore_user_permissions,
+		)
+	else:
+		results = search_widget(
+			doctype,
+			txt.strip(),
+			query,
+			searchfield=searchfield,
+			page_length=page_length,
+			filters=filters,
+			reference_doctype=reference_doctype,
+			ignore_user_permissions=ignore_user_permissions,
+			order_by=order_by,
+		)
 
 	if doctype == "Batch":
-		return build_batch_content(results, reference_doctype)
+		return build_batch_content(results)
 	else:
 		return build_for_autosuggest(results, doctype=doctype)
+
+
+def search_usable_batches(txt, filters, page_length, searchfield, reference_doctype, ignore_user_permissions):
+	filters = frappe.parse_json(filters) or []
+	if isinstance(filters, dict):
+		filters = [make_filter_tuple("Batch", key, value) for key, value in filters.items()]
+
+	today = nowdate()
+	in_stock = [["Batch", "batch_qty", "!=", 0]] if reference_doctype == "Sales Invoice Item" else []
+	groups = [
+		([["Batch", "expiry_date", ">=", today], *in_stock], "expiry_date asc"),
+		([["Batch", "expiry_date", "is", "not set"], *in_stock], None),
+	]
+	if reference_doctype != "Sales Invoice Item":
+		groups.append(([["Batch", "expiry_date", "<", today]], "expiry_date desc"))
+
+	results = []
+	for group_filters, group_order in groups:
+		if page_length and len(results) >= page_length:
+			break
+
+		results += search_widget(
+			"Batch",
+			txt,
+			searchfield=searchfield,
+			page_length=page_length - len(results) if page_length else 0,
+			filters=[*filters, *group_filters],
+			reference_doctype=reference_doctype,
+			ignore_user_permissions=ignore_user_permissions,
+			order_by=group_order,
+		)
+
+	return results
 
 
 # this is called by the search box
@@ -79,7 +118,7 @@ def search_widget(
 	start: int = 0,
 	page_length: int = 10,
 	filters: str | None | dict | list = None,
-	filter_fields=None,
+	filter_fields: str | None = None,
 	as_dict: bool = False,
 	reference_doctype: str | None = None,
 	ignore_user_permissions: bool = False,
@@ -289,7 +328,7 @@ def build_for_autosuggest(res: list[tuple], doctype: str) -> list[LinkSearchResu
 	return results
 
 
-def build_batch_content(rows, reference_doctype):
+def build_batch_content(rows):
 	frappe.has_permission(
 		"Batch", ptype="select" if frappe.only_has_select_perm("Batch") else "read", throw=True
 	)
@@ -314,14 +353,9 @@ def build_batch_content(rows, reference_doctype):
 		)
 		.where(batch.name.isin(names))
 		.where(batch.disabled == 0)
-		.orderby(batch.expiry_date)
-		.orderby(batch.batch_qty)
 	)
-
-	if reference_doctype == "Sales Invoice Item":
-		query = query.where(batch.expiry_date >= CurDate()).where(batch.batch_qty != 0)
-
-	res = query.run(as_dict=True)
+	position = {name: index for index, name in enumerate(names)}
+	res = sorted(query.run(as_dict=True), key=lambda row: position[row.name])
 
 	results = []
 
