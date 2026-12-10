@@ -70,7 +70,7 @@ def search_link(
 		)
 
 	if doctype == "Batch":
-		return build_batch_content(results)
+		return build_batch_content(results, sort_by_expiry=bool(query))
 	else:
 		return build_for_autosuggest(results, doctype=doctype)
 
@@ -328,7 +328,7 @@ def build_for_autosuggest(res: list[tuple], doctype: str) -> list[LinkSearchResu
 	return results
 
 
-def build_batch_content(rows):
+def build_batch_content(rows, sort_by_expiry=False):
 	frappe.has_permission(
 		"Batch", ptype="select" if frappe.only_has_select_perm("Batch") else "read", throw=True
 	)
@@ -356,6 +356,8 @@ def build_batch_content(rows):
 	)
 	position = {name: index for index, name in enumerate(names)}
 	res = sorted(query.run(as_dict=True), key=lambda row: position[row.name])
+	if sort_by_expiry:
+		res.sort(key=lambda row: (row.expiry_date is None, row.expiry_date or datetime.date.min))
 
 	results = []
 
