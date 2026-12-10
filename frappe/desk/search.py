@@ -1,12 +1,12 @@
 # Copyright (c) 2015, Frappe Technologies Pvt. Ltd. and Contributors
 # License: MIT. See LICENSE
 
-import json
 import datetime
-from dateutil.relativedelta import relativedelta
+import json
 import re
 from typing import TypedDict
 
+from dateutil.relativedelta import relativedelta
 from typing_extensions import NotRequired  # not required in 3.11+
 
 import frappe
@@ -16,7 +16,7 @@ from frappe import _, is_whitelisted, validate_and_sanitize_search_inputs
 from frappe.database.schema import SPECIAL_CHAR_PATTERN
 from frappe.model.db_query import get_order_by
 from frappe.permissions import has_permission
-from frappe.utils import cint, cstr, unique
+from frappe.utils import cint, cstr, escape_html, nowdate, unique
 from frappe.utils.data import make_filter_tuple
 
 
@@ -45,24 +45,67 @@ def search_link(
 	searchfield: str | None = None,
 	reference_doctype: str | None = None,
 	ignore_user_permissions: bool = False,
-	order_by: str | None = None
+	order_by: str | None = None,
 ) -> list[LinkSearchResults]:
-	results = search_widget(
-		doctype,
-		txt.strip(),
-		query,
-		searchfield=searchfield,
-		page_length=page_length,
-		filters=filters,
-		reference_doctype=reference_doctype,
-		ignore_user_permissions=ignore_user_permissions,
-		order_by=order_by
-	)
-	
+	if doctype == "Batch" and not query and not order_by:
+		results = search_usable_batches(
+			txt.strip(),
+			filters,
+			cint(page_length),
+			searchfield,
+			reference_doctype,
+			ignore_user_permissions,
+		)
+	else:
+		results = search_widget(
+			doctype,
+			txt.strip(),
+			query,
+			searchfield=searchfield,
+			page_length=page_length,
+			filters=filters,
+			reference_doctype=reference_doctype,
+			ignore_user_permissions=ignore_user_permissions,
+			order_by=order_by,
+		)
+
 	if doctype == "Batch":
-		return build_batch_content(filters, txt.strip(), results, reference_doctype)
+		return build_batch_content(results, sort_by_expiry=bool(query))
 	else:
 		return build_for_autosuggest(results, doctype=doctype)
+
+
+def search_usable_batches(txt, filters, page_length, searchfield, reference_doctype, ignore_user_permissions):
+	filters = frappe.parse_json(filters) or []
+	if isinstance(filters, dict):
+		filters = [make_filter_tuple("Batch", key, value) for key, value in filters.items()]
+
+	today = nowdate()
+	in_stock = [["Batch", "batch_qty", "!=", 0]] if reference_doctype == "Sales Invoice Item" else []
+	groups = [
+		([["Batch", "expiry_date", ">=", today], *in_stock], "expiry_date asc"),
+		([["Batch", "expiry_date", "is", "not set"], *in_stock], None),
+	]
+	if reference_doctype != "Sales Invoice Item":
+		groups.append(([["Batch", "expiry_date", "<", today]], "expiry_date desc"))
+
+	results = []
+	for group_filters, group_order in groups:
+		if page_length and len(results) >= page_length:
+			break
+
+		results += search_widget(
+			"Batch",
+			txt,
+			searchfield=searchfield,
+			page_length=page_length - len(results) if page_length else 0,
+			filters=[*filters, *group_filters],
+			reference_doctype=reference_doctype,
+			ignore_user_permissions=ignore_user_permissions,
+			order_by=group_order,
+		)
+
+	return results
 
 
 # this is called by the search box
@@ -75,11 +118,11 @@ def search_widget(
 	start: int = 0,
 	page_length: int = 10,
 	filters: str | None | dict | list = None,
-	filter_fields=None,
+	filter_fields: str | None = None,
 	as_dict: bool = False,
 	reference_doctype: str | None = None,
 	ignore_user_permissions: bool = False,
-	order_by: str | None = None
+	order_by: str | None = None,
 ):
 	start = cint(start)
 
@@ -174,7 +217,7 @@ def search_widget(
 	# Insert title field query after name
 	if meta.show_title_field_in_link and meta.title_field:
 		formatted_fields.insert(1, f"`tab{meta.name}`.{meta.title_field} as `label`")
-	
+
 	overwrite_order_by = None
 	if not order_by:
 		order_by_based_on_meta = get_order_by(doctype, meta)
@@ -284,51 +327,46 @@ def build_for_autosuggest(res: list[tuple], doctype: str) -> list[LinkSearchResu
 
 	return results
 
-def build_batch_content(filters, txt, res, reference_doctype):
-	if filters:
-		filters = json.loads(filters)
 
-	item_filter = ""
+def build_batch_content(rows, sort_by_expiry=False):
+	frappe.has_permission(
+		"Batch", ptype="select" if frappe.only_has_select_perm("Batch") else "read", throw=True
+	)
 
-	if filters:
-		if "item_code" in filters:
-			item_filter += f'batch.item = "{filters["item_code"]}" AND '
-		elif "item" in filters:
-			item_filter += f'batch.item = "{filters["item"]}" AND '
+	names = [row.get("name") if isinstance(row, dict) else row[0] for row in rows or []]
+	if not names:
+		return []
 
-		if "expiry_date" in filters:
-			item_filter += f"batch.expiry_date = '{filters['expiry_date']}' AND "
-
-		if "batch_qty" in filters:
-			qty = filters['batch_qty']
-			item_filter += "batch_qty = 0 AND " if not qty else "batch_qty > 0 AND "
-
-	if reference_doctype and reference_doctype == 'Sales Invoice Item':
-		item_filter += "batch.expiry_date >= CURDATE() AND batch.batch_qty <> 0 AND"
-
-	res = frappe.db.sql(f"""
-	SELECT 
-		batch.name as "name", batch.expiry_date, batch.batch_qty, item.shortdated_timeframe_in_months
-	FROM
-		`tabBatch` batch
-	JOIN
-		`tabItem` item
-	ON
-		batch.item = item.name
-	WHERE
-		1=1 AND
-		{item_filter}
-		(batch.name LIKE "%{txt}%" or batch.item LIKE "%{txt}%" or batch.item_name LIKE "%{txt}%") AND 
-		batch.disabled = 0
-	ORDER BY 
-		batch.expiry_date, batch_qty
-	""", as_dict=True)
+	batch = frappe.qb.DocType("Batch")
+	item = frappe.qb.DocType("Item")
+	query = (
+		frappe.qb.from_(batch)
+		.join(item)
+		.on(batch.item == item.name)
+		.select(
+			batch.name,
+			batch.item,
+			batch.item_name,
+			batch.expiry_date,
+			batch.batch_qty,
+			item.shortdated_timeframe_in_months,
+		)
+		.where(batch.name.isin(names))
+		.where(batch.disabled == 0)
+	)
+	position = {name: index for index, name in enumerate(names)}
+	res = sorted(query.run(as_dict=True), key=lambda row: position[row.name])
+	if sort_by_expiry:
+		res.sort(key=lambda row: (row.expiry_date is None, row.expiry_date or datetime.date.min))
 
 	results = []
 
 	for r in res:
-		
-		des = ""
+		item_label = escape_html(r["item"])
+		if r["item_name"] and r["item_name"] != r["item"]:
+			item_label += f" ({escape_html(r['item_name'])})"
+
+		des = f"Item: <b>{item_label}</b>, "
 		if int(r["batch_qty"]) > 0:
 			des += f"Stock: <b style='color:#33cc33;'> {r['batch_qty']} </b>"
 		else:
@@ -337,14 +375,16 @@ def build_batch_content(filters, txt, res, reference_doctype):
 			des += ","
 			if r["expiry_date"] < datetime.date.today():
 				des += f" Expiry Date: <b style='color:#ff0000;'> {r['expiry_date']} </b>"
-			elif r["expiry_date"] < (datetime.date.today() + relativedelta(months = r['shortdated_timeframe_in_months'])):
+			elif r["expiry_date"] < (
+				datetime.date.today() + relativedelta(months=r["shortdated_timeframe_in_months"])
+			):
 				des += f" Expiry Date: <b style='color:#Ffae42;'> {r['expiry_date']} </b>"
 			else:
 				des += f" Expiry Date: <b style='color:#33cc33;'> {r['expiry_date']} </b>"
 		out = {"value": r["name"], "description": des}
 		results.append(out)
 	return results
-	
+
 
 def scrub_custom_query(query, key, txt):
 	if "%(key)s" in query:
