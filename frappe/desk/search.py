@@ -47,7 +47,7 @@ def search_link(
 	ignore_user_permissions: bool = False,
 	order_by: str | None = None,
 ) -> list[LinkSearchResults]:
-	if doctype == "Batch" and not query and not order_by:
+	if doctype == "Batch" and not query:
 		results = search_usable_batches(
 			txt.strip(),
 			filters,
@@ -55,6 +55,7 @@ def search_link(
 			searchfield,
 			reference_doctype,
 			ignore_user_permissions,
+			order_by,
 		)
 	else:
 		results = search_widget(
@@ -75,7 +76,9 @@ def search_link(
 		return build_for_autosuggest(results, doctype=doctype)
 
 
-def search_usable_batches(txt, filters, page_length, searchfield, reference_doctype, ignore_user_permissions):
+def search_usable_batches(
+	txt, filters, page_length, searchfield, reference_doctype, ignore_user_permissions, order_by=None
+):
 	filters = frappe.parse_json(filters) or []
 	if isinstance(filters, dict):
 		filters = [make_filter_tuple("Batch", key, value) for key, value in filters.items()]
@@ -87,7 +90,12 @@ def search_usable_batches(txt, filters, page_length, searchfield, reference_doct
 		([["Batch", "expiry_date", "is", "not set"], *in_stock], None),
 	]
 	if reference_doctype != "Sales Invoice Item":
-		groups.append(([["Batch", "expiry_date", "<", today]], "expiry_date desc"))
+		groups.append(
+			(
+				[["Batch", "expiry_date", "is", "set"], ["Batch", "expiry_date", "<", today]],
+				"expiry_date desc",
+			)
+		)
 
 	results = []
 	for group_filters, group_order in groups:
@@ -102,7 +110,7 @@ def search_usable_batches(txt, filters, page_length, searchfield, reference_doct
 			filters=[*filters, *group_filters],
 			reference_doctype=reference_doctype,
 			ignore_user_permissions=ignore_user_permissions,
-			order_by=group_order,
+			order_by=order_by or group_order,
 		)
 
 	return results
