@@ -125,7 +125,6 @@ class Contact(Document):
 	def set_primary_email(self):
 		if not self.email_ids:
 			self.email_id = ""
-			self.marketing_email = ""
 			return
 
 		if len([email.email_id for email in self.email_ids if email.is_primary]) > 1:
@@ -135,7 +134,6 @@ class Contact(Document):
 			self.email_ids[0].is_primary = 1
 
 		primary_email_exists = False
-		marketing_email_exists = False
 		for d in self.email_ids:
 			if d.is_primary == 1:
 				primary_email_exists = True
@@ -143,8 +141,6 @@ class Contact(Document):
 
 		if not primary_email_exists:
 			self.email_id = ""
-		if not marketing_email_exists:
-			self.marketing_email = ""
 
 	def set_primary(self, fieldname):
 		# Used to set primary mobile and phone no.

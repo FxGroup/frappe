@@ -44,11 +44,6 @@
 						emailMap[contact.email_id].push('Primary');
 					}
 					
-					if(contact.marketing_email) {
-						emailMap[contact.marketing_email] = emailMap[contact.marketing_email] || [];
-						emailMap[contact.marketing_email].push('Marketing');
-					}
-					
 					if(contact.email_ids) {
 						for(var j=0, k=contact.email_ids.length; j<k; j++) {
 							var emailObj = contact.email_ids[j];
