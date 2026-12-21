@@ -10,6 +10,7 @@ import frappe.defaults
 import frappe.desk.form.meta
 import frappe.utils
 from frappe import _, _dict
+from frappe.core.doctype.comment.comment import get_content_edits
 from frappe.desk.form.document_follow import is_document_followed
 from frappe.model.utils.user_settings import get_user_settings
 from frappe.permissions import check_doctype_permission, get_doc_permissions
@@ -176,6 +177,10 @@ def add_comments(doc, docinfo):
 				docinfo.like_logs.append(c)
 			case "Workflow":
 				docinfo.workflow_logs.append(c)
+
+	edited = {edit["comment"] for edit in get_content_edits([c.name for c in docinfo.comments])}
+	for c in docinfo.comments:
+		c.edited = c.name in edited
 
 	return comments
 
