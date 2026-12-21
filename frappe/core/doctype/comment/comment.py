@@ -69,6 +69,10 @@ class Comment(Document):
 		if not self.is_new():
 			self.notify_change("update")
 
+		prev_doc = self.get_doc_before_save()
+		if prev_doc:
+			notify_mentions(self.reference_doctype, self.reference_name, self.content, prev_doc.content)
+
 	def on_trash(self):
 		self.remove_comment_from_cache()
 		self.notify_change("delete")
@@ -86,9 +90,13 @@ class Comment(Document):
 		if not key:
 			return
 
+		doc = self.as_dict()
+		if key == "comments" and self.get_doc_before_save():
+			doc.edited = self.has_value_changed("content") or bool(get_content_edits([self.name]))
+
 		frappe.publish_realtime(
 			"docinfo_update",
-			{"doc": self.as_dict(), "key": key, "action": action},
+			{"doc": doc, "key": key, "action": action},
 			doctype=self.reference_doctype,
 			docname=self.reference_name,
 			after_commit=True,
@@ -105,6 +113,32 @@ class Comment(Document):
 
 def on_doctype_update():
 	frappe.db.add_index("Comment", ["reference_doctype", "reference_name"])
+
+
+def get_content_edits(comment_names):
+	versions = frappe.get_all(
+		"Version",
+		filters={
+			"ref_doctype": "Comment",
+			"docname": ["in", comment_names],
+			"data": ["like", '%"content"%'],
+		},
+		fields=["docname", "owner", "creation", "data"],
+		order_by="creation desc",
+	)
+
+	return [
+		{
+			"comment": version.docname,
+			"owner": version.owner,
+			"creation": version.creation,
+			"original": change[1],
+			"new": change[2],
+		}
+		for version in versions
+		for change in frappe.parse_json(version.data).changed
+		if change[0] == "content"
+	]
 
 
 def update_comment_in_doc(doc):

@@ -387,9 +387,13 @@ def get_dynamic_link_filters(doctype, links, fieldname):
 	return {doctype_fieldname: doctype_value}
 
 
-def notify_mentions(ref_doctype, ref_name, content):
+def notify_mentions(ref_doctype, ref_name, content, previous_content=None):
 	if ref_doctype and ref_name and content:
 		mentions = extract_mentions(content)
+
+		if previous_content:
+			already_mentioned = extract_mentions(previous_content)
+			mentions = [mention for mention in mentions if mention not in already_mentioned]
 
 		if not mentions:
 			return

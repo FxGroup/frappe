@@ -641,6 +641,18 @@ class FormTimeline extends BaseTimeline {
 
 		more_actions_wrapper.find(".dropdown-menu").append(disabled_comment);
 
+		const history_option = $(`
+			<li>
+				<a class="dropdown-item">
+					${__("View History")}
+				</a>
+			</li>
+		`)
+			.click(() => this.view_comment_history(doc.name))
+			.toggle(Boolean(doc.edited));
+
+		more_actions_wrapper.find(".dropdown-menu").append(history_option);
+
 		let dismiss_button = $(`
 			<button class="btn btn-link action-btn">
 				${__("Dismiss")}
@@ -658,7 +670,12 @@ class FormTimeline extends BaseTimeline {
 
 			doc.content = value;
 			this.update_comment(doc.name, value)
-				.then(edit_button.toggle_edit_mode)
+				.then((edited) => {
+					doc.edited = edited;
+					comment_wrapper.find(".comment-edited").toggleClass("hidden", !edited);
+					history_option.toggle(edited);
+					edit_button.toggle_edit_mode();
+				})
 				.finally(() => {
 					edit_button.prop("disabled", false);
 					edit_box.quill.enable(true);
@@ -708,8 +725,56 @@ class FormTimeline extends BaseTimeline {
 	update_comment(name, content) {
 		return frappe
 			.xcall("frappe.desk.form.utils.update_comment", { name, content })
-			.then(() => {
+			.then((edited) => {
 				frappe.utils.play_sound("click");
+				return edited;
+			});
+	}
+
+	view_comment_history(comment_name) {
+		return frappe
+			.xcall("frappe.desk.form.utils.get_comment_history", { name: comment_name })
+			.then((edits) => {
+				new frappe.ui.Dialog({
+					title: __("Comment History"),
+					size: "large",
+					fields: [
+						{
+							fieldtype: "HTML",
+							fieldname: "edits",
+							options: edits
+								.map(
+									(edit) => `
+										<div class="font-weight-bold mb-2">
+											${__("Edited by {0} on {1}", [
+												frappe.user.full_name(edit.owner),
+												frappe.datetime.str_to_user(edit.creation),
+											])}
+										</div>
+										<table class="table table-bordered">
+											<thead>
+												<tr>
+													<td style="width: 50%">${__("Original Value")}</td>
+													<td style="width: 50%">${__("New Value")}</td>
+												</tr>
+											</thead>
+											<tbody>
+												<tr>
+													<td class="diff-remove">
+														${frappe.dom.remove_script_and_style(edit.original)}
+													</td>
+													<td class="diff-add">
+														${frappe.dom.remove_script_and_style(edit.new)}
+													</td>
+												</tr>
+											</tbody>
+										</table>
+									`
+								)
+								.join(""),
+						},
+					],
+				}).show();
 			});
 	}
 

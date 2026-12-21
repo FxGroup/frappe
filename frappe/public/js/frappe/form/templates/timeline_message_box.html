@@ -35,6 +35,7 @@
 					<span class="text-muted">
 						{{ comment_when(doc.communication_date || doc.creation) }}
 					</span>
+					<span class="text-muted comment-edited {{ doc.edited ? '' : 'hidden' }}">({{ __("Edited") }})</span>
 					{% if (doc.published) { %}
 						<span> · </span>
 						<span class="text-muted" title="{{ __('Visible to website/portal users.') }}">

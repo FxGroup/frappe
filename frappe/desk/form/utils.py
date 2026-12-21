@@ -8,6 +8,7 @@ import frappe
 import frappe.desk.form.load
 import frappe.desk.form.meta
 from frappe import _
+from frappe.core.doctype.comment.comment import get_content_edits
 from frappe.core.doctype.file.utils import extract_images_from_html
 from frappe.desk.form.document_follow import follow_document
 
@@ -72,6 +73,16 @@ def update_comment(name, content):
 		doc.content = content
 
 	doc.save(ignore_permissions=True)
+
+	return bool(get_content_edits([name]))
+
+
+@frappe.whitelist()
+def get_comment_history(name: str):
+	comment = frappe.db.get_value("Comment", name, ["reference_doctype", "reference_name"], as_dict=True)
+	frappe.has_permission(comment.reference_doctype, "read", comment.reference_name, throw=True)
+
+	return get_content_edits([name])
 
 
 @frappe.whitelist()
